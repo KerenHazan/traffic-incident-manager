@@ -59,6 +59,7 @@ export function IncidentForm({ initialValue, isEditing, pending, onCancel, onSav
           Intersection
           <input
             autoFocus
+            disabled={pending}
             maxLength={120}
             value={value.intersectionName}
             onChange={(event) => updateField("intersectionName", event.target.value)}
@@ -69,6 +70,7 @@ export function IncidentForm({ initialValue, isEditing, pending, onCancel, onSav
           Severity
           <select
             value={value.severity}
+            disabled={pending}
             onChange={(event) => updateField("severity", event.target.value as Severity)}
           >
             <option>Low</option>
@@ -79,6 +81,7 @@ export function IncidentForm({ initialValue, isEditing, pending, onCancel, onSav
         <label className="description-field">
           Description
           <textarea
+            disabled={pending}
             maxLength={1000}
             rows={3}
             value={value.description}

@@ -23,10 +23,10 @@ The SQLite database is created automatically at `server/data/incidents.db`. Set 
 ## Features
 
 - Create, edit, update status, and delete traffic incidents.
-- Filter incidents by severity and status.
+- Filter the loaded incident list instantly by severity and status; the REST API also supports server-side filters.
 - See the unresolved count across all incidents, regardless of active filters.
 - Validate inputs in the browser and API; receive clear errors with retry options.
-- Prevent duplicate mutations and ignore stale list responses when filters change quickly.
+- Prevent duplicate mutations on the same incident while allowing independent actions in parallel.
 - Persist data in SQLite.
 
 ## API
@@ -51,17 +51,19 @@ npm run build
 npm run test:e2e
 ```
 
+The frontend loads incidents once and applies filters locally, so changing filters stays responsive while unrelated saves are pending. The REST API independently supports server-side severity and status filters.
+
 The tests are organized to verify the assignment requirements at each layer:
 
 | Requirement | Automated evidence |
 | --- | --- |
 | Incident list, create, edit, status update, and delete | API tests plus the browser workflow |
-| Severity/status filters and unresolved count | API and frontend tests; browser verifies filters and count changes |
+| Severity/status filters and unresolved count | API tests plus instant frontend/browser filtering and count changes |
 | Invalid input and oversized requests | Frontend validation and API edge-case tests |
 | Five-second delay on API requests | Timed backend test against the default delay |
 | Responsive UI and responsive request handling | Browser viewport check plus frontend loading/saving tests |
 | Persistence after refresh | Browser workflow reloads and verifies the saved incident |
-| Errors, retry, duplicate requests, and out-of-order responses | Focused frontend tests |
+| Errors, retry, duplicate requests, and concurrent independent updates | Focused frontend tests |
 
 The end-to-end test launches the app, verifies create, status, filters, edit, mobile layout, and persistence after refresh, then removes its test incident. Install the Playwright browser once if needed:
 

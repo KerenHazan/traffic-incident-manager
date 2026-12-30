@@ -1,13 +1,7 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
 let createdIncidentId: string | null = null;
 let incidentWasDeleted = false;
-
-async function waitForIncidentRefresh(page: Page) {
-  const refreshing = page.getByText("Updating incident list...");
-  await expect(refreshing).toBeVisible();
-  await expect(refreshing).toBeHidden();
-}
 
 test.afterEach(async ({ request }) => {
   if (createdIncidentId && !incidentWasDeleted) {
@@ -44,16 +38,12 @@ test("creates, persists, and deletes an incident through the UI", async ({ page 
   await expect(unresolvedCount).toHaveText(String(initialUnresolvedCount));
 
   await page.getByLabel("Filter by severity").selectOption("Low");
-  await waitForIncidentRefresh(page);
   await expect(page.getByRole("heading", { name: intersection })).not.toBeVisible();
   await page.getByLabel("Filter by severity").selectOption("High");
-  await waitForIncidentRefresh(page);
   await expect(page.getByRole("heading", { name: intersection })).toBeVisible();
   await page.getByLabel("Filter by status").selectOption("Open");
-  await waitForIncidentRefresh(page);
   await expect(page.getByRole("heading", { name: intersection })).not.toBeVisible();
   await page.getByLabel("Filter by status").selectOption("Resolved");
-  await waitForIncidentRefresh(page);
   await expect(page.getByRole("heading", { name: intersection })).toBeVisible();
 
   await incident.getByRole("button", { name: "Edit" }).click();

@@ -54,7 +54,7 @@ describe("incident dashboard", () => {
     });
     vi.mocked(fetch)
       .mockResolvedValueOnce(response(listResponse()))
-      .mockReturnValueOnce(createResponse)
+      .mockReturnValueOnce(createResponse);
     const user = userEvent.setup();
     render(<App />);
     await user.click(await screen.findByRole("button", { name: /Report incident/ }));
@@ -130,46 +130,68 @@ describe("incident dashboard", () => {
     expect(screen.getByLabelText("Intersection")).toHaveValue("Oak & Pine");
   });
 
-  it("sends selected severity and status filters to the API", async () => {
-    vi.mocked(fetch).mockResolvedValue(response(listResponse()));
+  it("filters the loaded incidents immediately without blocking on another request", async () => {
+    const highOpen = incident("high-open");
+    const lowResolved: Incident = {
+      ...incident("low-resolved"),
+      intersectionName: "Low & Pine",
+      severity: "Low",
+      status: "Resolved"
+    };
+    vi.mocked(fetch).mockResolvedValue(response(listResponse([highOpen, lowResolved], 1)));
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByText("No incidents reported");
+    await screen.findByRole("heading", { name: "Oak & Pine" });
+    expect(screen.getByRole("heading", { name: "Low & Pine" })).toBeInTheDocument();
 
     await user.selectOptions(screen.getByLabelText("Filter by severity"), "High");
     await user.selectOptions(screen.getByLabelText("Filter by status"), "Open");
 
-    await waitFor(() => expect(fetch).toHaveBeenLastCalledWith(
-      "/api/incidents?severity=High&status=Open",
-      expect.objectContaining({ signal: expect.any(AbortSignal) })
-    ));
+    expect(screen.getByRole("heading", { name: "Oak & Pine" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Low & Pine" })).not.toBeInTheDocument();
+    expect(screen.getByText("CURRENT VIEW").parentElement).toHaveTextContent("1 reported");
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
-  it("ignores an older filter response that arrives after a newer one", async () => {
-    let resolveHigh!: (value: Response) => void;
-    let resolveHighAndOpen!: (value: Response) => void;
-    const highResponse = new Promise<Response>((resolve) => { resolveHigh = resolve; });
-    const highAndOpenResponse = new Promise<Response>((resolve) => { resolveHighAndOpen = resolve; });
+  it("allows independent incident updates while locking only the active incident", async () => {
+    const first = incident("first");
+    const second: Incident = {
+      ...incident("second"),
+      intersectionName: "Cedar & Pine",
+      severity: "Low"
+    };
+    let resolveFirst!: (value: Response) => void;
+    let resolveSecond!: (value: Response) => void;
+    const firstResponse = new Promise<Response>((resolve) => { resolveFirst = resolve; });
+    const secondResponse = new Promise<Response>((resolve) => { resolveSecond = resolve; });
     vi.mocked(fetch)
-      .mockResolvedValueOnce(response(listResponse()))
-      .mockReturnValueOnce(highResponse)
-      .mockReturnValueOnce(highAndOpenResponse);
+      .mockResolvedValueOnce(response(listResponse([first, second], 2)))
+      .mockReturnValueOnce(firstResponse)
+      .mockReturnValueOnce(secondResponse);
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByText("No incidents reported");
+    await screen.findByRole("heading", { name: "Oak & Pine" });
 
-    await user.selectOptions(screen.getByLabelText("Filter by severity"), "High");
+    const firstStatus = screen.getByLabelText("Status for Oak & Pine");
+    const secondStatus = screen.getByLabelText("Status for Cedar & Pine");
+    await user.selectOptions(firstStatus, "In Progress");
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    expect(firstStatus).toBeDisabled();
+    expect(secondStatus).toBeEnabled();
+    expect(screen.getByLabelText("Filter by severity")).toBeEnabled();
     await user.selectOptions(screen.getByLabelText("Filter by status"), "Open");
+    expect(fetch).toHaveBeenCalledTimes(2);
+
+    await user.selectOptions(secondStatus, "Resolved");
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+    expect(secondStatus).toBeDisabled();
 
-    const latest = { ...incident("latest"), intersectionName: "Latest result" };
-    await act(async () => resolveHighAndOpen(response(listResponse([latest], 1))));
-    expect(await screen.findByRole("heading", { name: "Latest result" })).toBeInTheDocument();
-
-    const stale = { ...incident("stale"), intersectionName: "Stale result" };
-    await act(async () => resolveHigh(response(listResponse([stale], 1))));
-    expect(screen.queryByRole("heading", { name: "Stale result" })).not.toBeInTheDocument();
+    await act(async () => resolveSecond(response({ ...second, status: "Resolved" })));
+    await user.selectOptions(screen.getByLabelText("Filter by status"), "");
+    await waitFor(() => expect(screen.getByLabelText("Status for Cedar & Pine")).toHaveValue("Resolved"));
+    await act(async () => resolveFirst(response({ ...first, status: "In Progress" })));
+    await waitFor(() => expect(screen.getByLabelText("Status for Oak & Pine")).toHaveValue("In Progress"));
+    expect(screen.getByText("UNRESOLVED INCIDENTS").parentElement).toHaveTextContent("1");
   });
 
   it("validates required fields before sending a create request", async () => {

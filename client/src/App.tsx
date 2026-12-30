@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiError,
   createIncident,
@@ -18,10 +18,6 @@ function matchesFilters(incident: Incident, filters: Filters): boolean {
     && (!filters.status || incident.status === filters.status);
 }
 
-function filtersEqual(first: Filters, second: Filters): boolean {
-  return first.severity === second.severity && first.status === second.status;
-}
-
 function isUnresolved(incident: Incident): boolean {
   return incident.status !== "Resolved";
 }
@@ -29,23 +25,20 @@ function isUnresolved(incident: Incident): boolean {
 export default function App() {
   const [filters, setFilters] = useState<Filters>(emptyFilters);
   const [incidents, setIncidents] = useState<Incident[]>([]);
-  const [unresolvedCount, setUnresolvedCount] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [pending, setPending] = useState(false);
+  const [pendingMutationKeys, setPendingMutationKeys] = useState<ReadonlySet<string>>(new Set());
   const [showForm, setShowForm] = useState(false);
   const [editingIncident, setEditingIncident] = useState<Incident | null>(null);
   const [error, setError] = useState("");
   const [errorSource, setErrorSource] = useState<"load" | "mutation" | null>(null);
   const requestVersion = useRef(0);
   const activeRequest = useRef<AbortController | null>(null);
-  const mutationLock = useRef(false);
-  const loadedFilters = useRef<Filters | null>(null);
+  const mutationLocks = useRef(new Set<string>());
+  const loadedIncidents = useRef(false);
+  const formSession = useRef(0);
 
-  const refresh = useCallback(async (
-    nextFilters: Filters = filters,
-    initial = false
-  ) => {
+  const refresh = useCallback(async (initial = false) => {
     const currentVersion = ++requestVersion.current;
     activeRequest.current?.abort();
     const controller = new AbortController();
@@ -56,11 +49,10 @@ export default function App() {
     setIsRefreshing(!initial);
 
     try {
-      const response = await listIncidents(nextFilters, controller.signal);
+      const response = await listIncidents(emptyFilters, controller.signal);
       if (currentVersion === requestVersion.current) {
         setIncidents(response.incidents);
-        setUnresolvedCount(response.unresolvedCount);
-        loadedFilters.current = nextFilters;
+        loadedIncidents.current = true;
       }
     } catch (requestError) {
       if (controller.signal.aborted || currentVersion !== requestVersion.current) return;
@@ -72,118 +64,126 @@ export default function App() {
         setIsRefreshing(false);
       }
     }
-  }, [filters]);
+  }, []);
 
   useEffect(() => {
-    void refresh(filters, incidents.length === 0 && loadedFilters.current === null);
+    void refresh(true);
     return () => {
       requestVersion.current += 1;
       activeRequest.current?.abort();
     };
-  }, [filters, refresh]);
+  }, [refresh]);
 
   async function runMutation<Result>(
+    key: string,
     action: () => Promise<Result>,
     onSuccess: (result: Result) => void
   ) {
-    if (mutationLock.current) return;
-    mutationLock.current = true;
-    requestVersion.current += 1;
-    activeRequest.current?.abort();
-    activeRequest.current = null;
-    setIsLoading(false);
-    setIsRefreshing(false);
-    setPending(true);
+    if (mutationLocks.current.has(key)) return;
+    mutationLocks.current.add(key);
+    setPendingMutationKeys((current) => new Set(current).add(key));
     setError("");
     setErrorSource(null);
     try {
       const result = await action();
-      if (loadedFilters.current && filtersEqual(loadedFilters.current, filters)) {
-        onSuccess(result);
-      } else {
-        void refresh(filters);
-      }
-      setShowForm(false);
-      setEditingIncident(null);
+      requestVersion.current += 1;
+      activeRequest.current?.abort();
+      activeRequest.current = null;
+      setIsLoading(false);
+      setIsRefreshing(false);
+      onSuccess(result);
+      if (!loadedIncidents.current) void refresh();
     } catch (requestError) {
       setError(requestError instanceof ApiError ? requestError.message : "The action could not be completed. Please try again.");
       setErrorSource("mutation");
     } finally {
-      mutationLock.current = false;
-      setPending(false);
+      mutationLocks.current.delete(key);
+      setPendingMutationKeys((current) => {
+        const next = new Set(current);
+        next.delete(key);
+        return next;
+      });
     }
   }
 
   function saveIncident(value: IncidentInput) {
+    const submittedSession = formSession.current;
+    const closeSubmittedForm = () => {
+      if (formSession.current === submittedSession) closeForm();
+    };
+
     if (editingIncident) {
       const previous = editingIncident;
       return runMutation(
+        `incident:${previous.id}`,
         () => updateIncident(previous.id, value),
         (updated) => {
-          setIncidents((current) => {
-            const remaining = current.filter((incident) => incident.id !== updated.id);
-            return matchesFilters(updated, filters) ? [updated, ...remaining] : remaining;
-          });
-          setUnresolvedCount((count) => count + Number(isUnresolved(updated)) - Number(isUnresolved(previous)));
+          setIncidents((current) => [updated, ...current.filter((incident) => incident.id !== updated.id)]);
+          closeSubmittedForm();
         }
       );
     }
 
     return runMutation(
+      "create",
       () => createIncident(value),
       (created) => {
-        setIncidents((current) => matchesFilters(created, filters) ? [created, ...current] : current);
-        setUnresolvedCount((count) => count + Number(isUnresolved(created)));
+        setIncidents((current) => [created, ...current.filter((incident) => incident.id !== created.id)]);
+        closeSubmittedForm();
       }
     );
   }
 
   function changeIncident(id: string, value: IncidentUpdate) {
-    const previous = incidents.find((incident) => incident.id === id);
     return runMutation(
+      `incident:${id}`,
       () => updateIncident(id, value),
       (updated) => {
-        setIncidents((current) => {
-          const remaining = current.filter((incident) => incident.id !== updated.id);
-          return matchesFilters(updated, filters) ? [updated, ...remaining] : remaining;
-        });
-        if (previous) {
-          setUnresolvedCount((count) => count + Number(isUnresolved(updated)) - Number(isUnresolved(previous)));
-        }
+        setIncidents((current) => current.map((incident) => incident.id === updated.id ? updated : incident));
       }
     );
   }
 
   function removeIncident(id: string) {
-    const previous = incidents.find((incident) => incident.id === id);
     return runMutation(
+      `incident:${id}`,
       () => deleteIncident(id),
-      () => {
-        setIncidents((current) => current.filter((incident) => incident.id !== id));
-        if (previous && isUnresolved(previous)) {
-          setUnresolvedCount((count) => Math.max(0, count - 1));
-        }
-      }
+      () => setIncidents((current) => current.filter((incident) => incident.id !== id))
     );
   }
 
   function startEditing(incident: Incident) {
+    formSession.current += 1;
     setEditingIncident(incident);
     setShowForm(true);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
+  function startCreating() {
+    formSession.current += 1;
+    setEditingIncident(null);
+    setShowForm(true);
+  }
+
   function closeForm() {
+    formSession.current += 1;
     setShowForm(false);
     setEditingIncident(null);
   }
 
   function retryListLoad() {
-    const initialLoad = incidents.length === 0 && loadedFilters.current === null;
-    void refresh(filters, initialLoad);
+    void refresh(!loadedIncidents.current);
   }
 
   const hasFilters = Boolean(filters.severity || filters.status);
+  const visibleIncidents = useMemo(
+    () => incidents.filter((incident) => matchesFilters(incident, filters)),
+    [incidents, filters]
+  );
+  const unresolvedCount = incidents.filter(isUnresolved).length;
+  const hasPendingMutations = pendingMutationKeys.size > 0;
+  const formMutationKey = editingIncident ? `incident:${editingIncident.id}` : "create";
+  const formPending = pendingMutationKeys.has(formMutationKey);
 
   return (
     <main className="app-shell">
@@ -204,7 +204,7 @@ export default function App() {
             <p className="page-subtitle">Monitor and coordinate response across your intersections.</p>
           </div>
           {!showForm && (
-            <button className="button button-primary report-button" type="button" onClick={() => setShowForm(true)}>
+            <button className="button button-primary report-button" type="button" onClick={startCreating}>
               <span aria-hidden="true">+</span> Report incident
             </button>
           )}
@@ -219,7 +219,7 @@ export default function App() {
           </div>
           <div className="summary-side">
             <span className="summary-side-label">CURRENT VIEW</span>
-            <span className="summary-side-value">{incidents.length} <span>reported</span></span>
+            <span className="summary-side-value">{visibleIncidents.length} <span>reported</span></span>
           </div>
         </section>
 
@@ -232,7 +232,7 @@ export default function App() {
               severity: editingIncident.severity
             } : undefined}
             isEditing={Boolean(editingIncident)}
-            pending={pending}
+            pending={formPending}
             onCancel={closeForm}
             onSave={saveIncident}
           />
@@ -243,14 +243,14 @@ export default function App() {
             <div>
               <div className="section-title-row">
                 <h2>Incident reports</h2>
-                <span className="record-count">{incidents.length}</span>
+                <span className="record-count">{visibleIncidents.length}</span>
               </div>
               <p>Review and update active traffic events.</p>
             </div>
-            <IncidentFilters filters={filters} disabled={pending} onChange={setFilters} />
+            <IncidentFilters filters={filters} onChange={setFilters} />
           </div>
 
-          {pending && <p className="refreshing" role="status">Saving incident changes...</p>}
+          {hasPendingMutations && <p className="refreshing" role="status">Saving incident changes...</p>}
           {isRefreshing && <p className="refreshing" role="status">Updating incident list...</p>}
           {error && (
             <div className="error-banner" role="alert">
@@ -266,7 +266,7 @@ export default function App() {
                     setErrorSource(null);
                   }
                 }}
-                disabled={pending}
+                disabled={hasPendingMutations}
               >
                 {errorSource === "load" ? "Try again" : "Dismiss"}
               </button>
@@ -285,8 +285,8 @@ export default function App() {
             </div>
           ) : (
             <IncidentList
-              incidents={incidents}
-              pending={pending}
+              incidents={visibleIncidents}
+              pendingIds={pendingMutationKeys}
               hasFilters={hasFilters}
               onEdit={startEditing}
               onUpdate={changeIncident}
