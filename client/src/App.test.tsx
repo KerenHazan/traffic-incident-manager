@@ -55,7 +55,6 @@ describe("incident dashboard", () => {
     vi.mocked(fetch)
       .mockResolvedValueOnce(response(listResponse()))
       .mockReturnValueOnce(createResponse)
-      .mockResolvedValueOnce(response(listResponse([incident()], 1)));
     const user = userEvent.setup();
     render(<App />);
     await user.click(await screen.findByRole("button", { name: /Report incident/ }));
@@ -74,6 +73,22 @@ describe("incident dashboard", () => {
     resolveCreate(response(incident(), 201));
     expect(await screen.findByRole("heading", { name: "Oak & Pine" })).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText("UNRESOLVED INCIDENTS").parentElement).toHaveTextContent("1"));
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("updates status and unresolved count from the mutation response without reloading", async () => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(response(listResponse([incident()], 1)))
+      .mockResolvedValueOnce(response({ ...incident(), status: "Resolved" }));
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "Oak & Pine" });
+
+    await user.selectOptions(screen.getByLabelText("Status for Oak & Pine"), "Resolved");
+
+    await waitFor(() => expect(screen.getByLabelText("Status for Oak & Pine")).toHaveValue("Resolved"));
+    expect(screen.getByText("UNRESOLVED INCIDENTS").parentElement).toHaveTextContent("0");
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it("shows API failures and recovers when retry succeeds", async () => {
@@ -87,6 +102,23 @@ describe("incident dashboard", () => {
     await user.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("heading", { name: "Oak & Pine" })).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("keeps mutation errors distinct from list retry actions", async () => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(response(listResponse()))
+      .mockResolvedValueOnce(response({ error: { message: "Could not save this incident." } }, 500));
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Report incident" }));
+    await user.type(screen.getByLabelText("Intersection"), "Oak & Pine");
+    await user.type(screen.getByLabelText("Description"), "Signal outage.");
+    await user.click(screen.getByRole("button", { name: "Create incident" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not save this incident.");
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Intersection")).toHaveValue("Oak & Pine");
   });
 
   it("sends selected severity and status filters to the API", async () => {

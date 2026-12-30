@@ -26,6 +26,13 @@ const errorHandler: ErrorRequestHandler = (error, _request, response, _next) => 
     return;
   }
 
+  if (error?.type === "entity.too.large") {
+    response.status(413).json({
+      error: { message: "Request body exceeds the 32 KB limit." }
+    });
+    return;
+  }
+
   if (error instanceof SyntaxError && "status" in error && error.status === 400) {
     response.status(400).json({ error: { message: "Request body must be valid JSON." } });
     return;

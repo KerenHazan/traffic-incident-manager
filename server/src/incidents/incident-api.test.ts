@@ -59,6 +59,19 @@ describe("incident API", () => {
     expect(list.body.incidents[0].status).toBe("Open");
   });
 
+  it("returns 413 when the JSON request body exceeds the configured limit", async () => {
+    const response = await request(app)
+      .post("/api/incidents")
+      .send({
+        intersectionName: "Main St",
+        description: "x".repeat(40_000),
+        severity: "Low"
+      })
+      .expect(413);
+
+    expect(response.body.error.message).toBe("Request body exceeds the 32 KB limit.");
+  });
+
   it("filters the list while keeping unresolved count global", async () => {
     const first = await request(app).post("/api/incidents").send({
       intersectionName: "First & Main",

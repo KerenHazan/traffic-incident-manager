@@ -13,6 +13,19 @@ import type { Incident, IncidentFilters as Filters, IncidentInput, IncidentUpdat
 
 const emptyFilters: Filters = { severity: "", status: "" };
 
+function matchesFilters(incident: Incident, filters: Filters): boolean {
+  return (!filters.severity || incident.severity === filters.severity)
+    && (!filters.status || incident.status === filters.status);
+}
+
+function filtersEqual(first: Filters, second: Filters): boolean {
+  return first.severity === second.severity && first.status === second.status;
+}
+
+function isUnresolved(incident: Incident): boolean {
+  return incident.status !== "Resolved";
+}
+
 export default function App() {
   const [filters, setFilters] = useState<Filters>(emptyFilters);
   const [incidents, setIncidents] = useState<Incident[]>([]);
@@ -23,17 +36,22 @@ export default function App() {
   const [showForm, setShowForm] = useState(false);
   const [editingIncident, setEditingIncident] = useState<Incident | null>(null);
   const [error, setError] = useState("");
-  const [reloadVersion, setReloadVersion] = useState(0);
+  const [errorSource, setErrorSource] = useState<"load" | "mutation" | null>(null);
   const requestVersion = useRef(0);
   const activeRequest = useRef<AbortController | null>(null);
   const mutationLock = useRef(false);
+  const loadedFilters = useRef<Filters | null>(null);
 
-  const refresh = useCallback(async (nextFilters: Filters = filters, initial = false) => {
+  const refresh = useCallback(async (
+    nextFilters: Filters = filters,
+    initial = false
+  ) => {
     const currentVersion = ++requestVersion.current;
     activeRequest.current?.abort();
     const controller = new AbortController();
     activeRequest.current = controller;
     setError("");
+    setErrorSource(null);
     setIsLoading(initial);
     setIsRefreshing(!initial);
 
@@ -42,10 +60,12 @@ export default function App() {
       if (currentVersion === requestVersion.current) {
         setIncidents(response.incidents);
         setUnresolvedCount(response.unresolvedCount);
+        loadedFilters.current = nextFilters;
       }
     } catch (requestError) {
       if (controller.signal.aborted || currentVersion !== requestVersion.current) return;
       setError(requestError instanceof ApiError ? requestError.message : "Could not load incidents. Check your connection and try again.");
+      setErrorSource("load");
     } finally {
       if (currentVersion === requestVersion.current) {
         setIsLoading(false);
@@ -55,25 +75,39 @@ export default function App() {
   }, [filters]);
 
   useEffect(() => {
-    void refresh(filters, incidents.length === 0 && reloadVersion === 0);
+    void refresh(filters, incidents.length === 0 && loadedFilters.current === null);
     return () => {
       requestVersion.current += 1;
       activeRequest.current?.abort();
     };
-  }, [filters, reloadVersion, refresh]);
+  }, [filters, refresh]);
 
-  async function runMutation(action: () => Promise<unknown>) {
+  async function runMutation<Result>(
+    action: () => Promise<Result>,
+    onSuccess: (result: Result) => void
+  ) {
     if (mutationLock.current) return;
     mutationLock.current = true;
+    requestVersion.current += 1;
+    activeRequest.current?.abort();
+    activeRequest.current = null;
+    setIsLoading(false);
+    setIsRefreshing(false);
     setPending(true);
     setError("");
+    setErrorSource(null);
     try {
-      await action();
+      const result = await action();
+      if (loadedFilters.current && filtersEqual(loadedFilters.current, filters)) {
+        onSuccess(result);
+      } else {
+        void refresh(filters);
+      }
       setShowForm(false);
       setEditingIncident(null);
-      setReloadVersion((version) => version + 1);
     } catch (requestError) {
       setError(requestError instanceof ApiError ? requestError.message : "The action could not be completed. Please try again.");
+      setErrorSource("mutation");
     } finally {
       mutationLock.current = false;
       setPending(false);
@@ -81,17 +115,56 @@ export default function App() {
   }
 
   function saveIncident(value: IncidentInput) {
-    return runMutation(() => editingIncident
-      ? updateIncident(editingIncident.id, value)
-      : createIncident(value));
+    if (editingIncident) {
+      const previous = editingIncident;
+      return runMutation(
+        () => updateIncident(previous.id, value),
+        (updated) => {
+          setIncidents((current) => {
+            const remaining = current.filter((incident) => incident.id !== updated.id);
+            return matchesFilters(updated, filters) ? [updated, ...remaining] : remaining;
+          });
+          setUnresolvedCount((count) => count + Number(isUnresolved(updated)) - Number(isUnresolved(previous)));
+        }
+      );
+    }
+
+    return runMutation(
+      () => createIncident(value),
+      (created) => {
+        setIncidents((current) => matchesFilters(created, filters) ? [created, ...current] : current);
+        setUnresolvedCount((count) => count + Number(isUnresolved(created)));
+      }
+    );
   }
 
   function changeIncident(id: string, value: IncidentUpdate) {
-    return runMutation(() => updateIncident(id, value));
+    const previous = incidents.find((incident) => incident.id === id);
+    return runMutation(
+      () => updateIncident(id, value),
+      (updated) => {
+        setIncidents((current) => {
+          const remaining = current.filter((incident) => incident.id !== updated.id);
+          return matchesFilters(updated, filters) ? [updated, ...remaining] : remaining;
+        });
+        if (previous) {
+          setUnresolvedCount((count) => count + Number(isUnresolved(updated)) - Number(isUnresolved(previous)));
+        }
+      }
+    );
   }
 
   function removeIncident(id: string) {
-    return runMutation(() => deleteIncident(id));
+    const previous = incidents.find((incident) => incident.id === id);
+    return runMutation(
+      () => deleteIncident(id),
+      () => {
+        setIncidents((current) => current.filter((incident) => incident.id !== id));
+        if (previous && isUnresolved(previous)) {
+          setUnresolvedCount((count) => Math.max(0, count - 1));
+        }
+      }
+    );
   }
 
   function startEditing(incident: Incident) {
@@ -115,7 +188,7 @@ export default function App() {
           <span>TRAFFIC<span className="brand-light">OPS</span></span>
         </a>
         <span className="topbar-label">INTERSECTION MONITORING</span>
-        <span className="connection-indicator"><span /> LIVE OPERATIONS</span>
+        <span className="connection-indicator"><span /> OPERATIONS DASHBOARD</span>
       </header>
 
       <div className="content">
@@ -169,15 +242,28 @@ export default function App() {
               </div>
               <p>Review and update active traffic events.</p>
             </div>
-            <IncidentFilters filters={filters} onChange={setFilters} />
+            <IncidentFilters filters={filters} disabled={pending} onChange={setFilters} />
           </div>
 
+          {pending && <p className="refreshing" role="status">Saving incident changes...</p>}
           {isRefreshing && <p className="refreshing" role="status">Updating incident list...</p>}
           {error && (
             <div className="error-banner" role="alert">
               <span>{error}</span>
-              <button className="text-button" type="button" onClick={() => void refresh(filters)} disabled={pending}>
-                Try again
+              <button
+                className="text-button"
+                type="button"
+                onClick={() => {
+                  if (errorSource === "load") {
+                    void refresh(filters);
+                  } else {
+                    setError("");
+                    setErrorSource(null);
+                  }
+                }}
+                disabled={pending}
+              >
+                {errorSource === "load" ? "Try again" : "Dismiss"}
               </button>
             </div>
           )}
