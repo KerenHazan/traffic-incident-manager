@@ -178,6 +178,11 @@ export default function App() {
     setEditingIncident(null);
   }
 
+  function retryListLoad() {
+    const initialLoad = incidents.length === 0 && loadedFilters.current === null;
+    void refresh(filters, initialLoad);
+  }
+
   const hasFilters = Boolean(filters.severity || filters.status);
 
   return (
@@ -255,7 +260,7 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   if (errorSource === "load") {
-                    void refresh(filters);
+                    retryListLoad();
                   } else {
                     setError("");
                     setErrorSource(null);
@@ -271,6 +276,12 @@ export default function App() {
             <div className="loading-state" role="status">
               <span className="spinner" aria-hidden="true" />
               <span>Loading incidents...</span>
+            </div>
+          ) : errorSource === "load" && incidents.length === 0 ? (
+            <div className="empty-state">
+              <span className="empty-mark" aria-hidden="true">!</span>
+              <h3>Incidents unavailable</h3>
+              <p>The incident list could not be loaded. Use “Try again” above to retry.</p>
             </div>
           ) : (
             <IncidentList

@@ -16,6 +16,8 @@ npm run dev
 
 Open [http://localhost:5173](http://localhost:5173). The API listens on port `3001`; Vite proxies `/api` requests to it. The first request and every subsequent API request intentionally take five seconds to simulate a slow service. The interface remains usable and shows request progress while waiting.
 
+In Windows PowerShell, use `npm.cmd` and `npx.cmd` if the execution policy blocks the `npm` or `npx` script shims.
+
 The SQLite database is created automatically at `server/data/incidents.db`. Set `DB_PATH` to use a different database file, or `PORT` to change the API port. Neither variable is required for local development.
 
 ## Features
@@ -49,7 +51,19 @@ npm run build
 npm run test:e2e
 ```
 
-The end-to-end test launches the app, verifies create and persistence after refresh, then removes its test incident. Install the Playwright browser once if needed:
+The tests are organized to verify the assignment requirements at each layer:
+
+| Requirement | Automated evidence |
+| --- | --- |
+| Incident list, create, edit, status update, and delete | API tests plus the browser workflow |
+| Severity/status filters and unresolved count | API and frontend tests; browser verifies filters and count changes |
+| Invalid input and oversized requests | Frontend validation and API edge-case tests |
+| Five-second delay on API requests | Timed backend test against the default delay |
+| Responsive UI and responsive request handling | Browser viewport check plus frontend loading/saving tests |
+| Persistence after refresh | Browser workflow reloads and verifies the saved incident |
+| Errors, retry, duplicate requests, and out-of-order responses | Focused frontend tests |
+
+The end-to-end test launches the app, verifies create, status, filters, edit, mobile layout, and persistence after refresh, then removes its test incident. Install the Playwright browser once if needed:
 
 ```bash
 npx playwright install chromium

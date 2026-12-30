@@ -92,14 +92,23 @@ describe("incident dashboard", () => {
   });
 
   it("shows API failures and recovers when retry succeeds", async () => {
+    let resolveRetry!: (value: Response) => void;
+    const retryResponse = new Promise<Response>((resolve) => {
+      resolveRetry = resolve;
+    });
     vi.mocked(fetch)
       .mockResolvedValueOnce(response({ error: { message: "Service temporarily unavailable." } }, 503))
-      .mockResolvedValueOnce(response(listResponse([incident()], 1)));
+      .mockReturnValueOnce(retryResponse);
     const user = userEvent.setup();
     render(<App />);
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Service temporarily unavailable.");
+    expect(screen.getByRole("heading", { name: "Incidents unavailable" })).toBeInTheDocument();
+    expect(screen.queryByText("No incidents reported")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(screen.getByText("Loading incidents...")).toBeInTheDocument();
+    expect(screen.queryByText("No incidents reported")).not.toBeInTheDocument();
+    await act(async () => resolveRetry(response(listResponse([incident()], 1))));
     expect(await screen.findByRole("heading", { name: "Oak & Pine" })).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
